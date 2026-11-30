@@ -19,7 +19,41 @@ use storage_lifecycle::{
 };
 pub(crate) mod types;
 
-pub(super) use affine_doc_loader::blob_refs::{BlobRefProjectionError, extract_blob_refs};
+pub(super) use affine_doc_loader::blob_refs::{BlobRefProjectionError, MAX_SOURCE_BINARY_BYTES, extract_blob_refs};
+
+pub(in crate::runtime) fn extract_workspace_avatar_keys_with_limits(
+  blob: Vec<u8>,
+  limits: y_octo::ReadLimits,
+) -> Result<Vec<Box<str>>, BlobRefProjectionError> {
+  use y_octo::{ReadDoc, ReadError, ReadValue};
+
+  if blob.len() > MAX_SOURCE_BINARY_BYTES {
+    return Err(BlobRefProjectionError::SourceTooLarge);
+  }
+  let doc = match ReadDoc::from_update_v1_with_limits(blob, limits) {
+    Ok(doc) => doc,
+    Err(ReadError::ResourceLimit(_)) => return Err(BlobRefProjectionError::Unsupported),
+    Err(ReadError::InvalidUpdate(_) | ReadError::IncompleteSnapshot(_)) => {
+      return Err(BlobRefProjectionError::InvalidBinary);
+    }
+  };
+  let avatar = match doc.map("meta").and_then(|meta| meta.get("avatar")) {
+    Some(ReadValue::Any(value)) => value.as_str().map(str::to_owned),
+    Some(ReadValue::Text(text)) => Some(text.to_string()),
+    _ => None,
+  };
+  match avatar {
+    Some(key) if key.len() > 1024 => Err(BlobRefProjectionError::KeyTooLarge),
+    Some(key) if !key.is_empty() => Ok(vec![key.into_boxed_str()]),
+    _ => Ok(Vec::new()),
+  }
+}
+
+pub(in crate::runtime) fn extract_workspace_avatar_keys(
+  blob: Vec<u8>,
+) -> Result<Vec<Box<str>>, BlobRefProjectionError> {
+  extract_workspace_avatar_keys_with_limits(blob, crate::doc::WORKSPACE_LIFECYCLE_MIGRATION_READ_LIMITS)
+}
 #[cfg(test)]
 pub(crate) use config::AuthRuntimeConfig;
 pub use config::{AppConfigDescriptor, app_config_descriptors, validate_app_config_value};
